@@ -1,0 +1,864 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Spiral Path Generator - Enemy Flight Path Demo</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; }
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 6px;
+      background: #374151;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      background: #06b6d4;
+      border-radius: 50%;
+      cursor: pointer;
+    }
+    input[type="range"]::-moz-range-thumb {
+      width: 14px;
+      height: 14px;
+      background: #06b6d4;
+      border-radius: 50%;
+      cursor: pointer;
+      border: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useMemo, useCallback, useEffect } = React;
+
+    // ============================================
+    // SPIRAL PATH GENERATOR - Core Logic
+    // ============================================
+
+    const generateSpiralPath = (config) => {
+      const {
+        tunnelLength = 100,
+        tunnelRadius = 20,
+        spiralFrequency = 2,
+        spiralAmplitude = 0.8,
+        spiralDirection = 1,
+        startPhase = 0,
+        convergencePoint = 0.9,
+        convergenceStrength = 0.5,
+        pathPoints = 100,
+      } = config;
+
+      const points = [];
+
+      for (let i = 0; i <= pathPoints; i++) {
+        const t = i / pathPoints;
+        const z = tunnelLength * (1 - t);
+
+        const angle = startPhase + spiralDirection * t * spiralFrequency * Math.PI * 2;
+
+        let radius = tunnelRadius * spiralAmplitude;
+        
+        if (t > convergencePoint) {
+          const convergeFactor = (t - convergencePoint) / (1 - convergencePoint);
+          radius *= 1 - (convergeFactor * convergenceStrength);
+        }
+
+        const x = Math.cos(angle) * radius;
+        const y = Math.sin(angle) * radius;
+
+        points.push({ x, y, z, t });
+      }
+
+      return points;
+    };
+
+    const generateSquadPaths = (basePath, squadSize, formationConfig) => {
+      const {
+        formationType = 'v-formation',
+        spacing = 5,
+        followDelay = 0.05,
+      } = formationConfig;
+
+      const paths = [basePath];
+
+      for (let i = 1; i < squadSize; i++) {
+        const followerPath = [];
+        const side = i % 2 === 0 ? 1 : -1;
+        const rank = Math.ceil(i / 2);
+
+        basePath.forEach((point, idx) => {
+          let offsetX = 0;
+          let offsetY = 0;
+          let delayedIdx = Math.max(0, idx - Math.floor(followDelay * i * basePath.length));
+          const delayedPoint = basePath[delayedIdx];
+
+          switch (formationType) {
+            case 'v-formation':
+              offsetX = side * rank * spacing * 0.7;
+              offsetY = -rank * spacing * 0.5;
+              break;
+            case 'line':
+              offsetX = side * rank * spacing;
+              offsetY = 0;
+              break;
+            case 'spread':
+              offsetX = side * rank * spacing;
+              offsetY = side * rank * spacing * 0.3;
+              break;
+            case 'stagger':
+              offsetX = side * rank * spacing;
+              offsetY = (i % 3 - 1) * spacing * 0.5;
+              break;
+            default:
+              break;
+          }
+
+          followerPath.push({
+            x: delayedPoint.x + offsetX,
+            y: delayedPoint.y + offsetY,
+            z: delayedPoint.z,
+            t: point.t,
+          });
+        });
+
+        paths.push(followerPath);
+      }
+
+      return paths;
+    };
+
+    const PATH_PRESETS = {
+      gentleSpiral: () => ({
+        spiralFrequency: 1.5,
+        spiralAmplitude: 0.6,
+        convergenceStrength: 0.7,
+      }),
+      aggressiveSpiral: () => ({
+        spiralFrequency: 4,
+        spiralAmplitude: 0.9,
+        convergenceStrength: 0.3,
+      }),
+      tightCorkscrew: () => ({
+        spiralFrequency: 5,
+        spiralAmplitude: 0.5,
+        convergenceStrength: 0.5,
+      }),
+      diveBomb: () => ({
+        spiralFrequency: 0.5,
+        spiralAmplitude: 0.3,
+        convergenceStrength: 0.95,
+        convergencePoint: 0.3,
+      }),
+      wallHugger: () => ({
+        spiralFrequency: 3,
+        spiralAmplitude: 0.95,
+        convergenceStrength: 0.2,
+      }),
+      wideArc: () => ({
+        spiralFrequency: 1,
+        spiralAmplitude: 0.8,
+        convergenceStrength: 0.6,
+      }),
+    };
+
+    const spawnEnemySquad = (options = {}) => {
+      const {
+        preset = 'random',
+        squadSize = 3,
+        tunnelRadius = 20,
+        tunnelLength = 100,
+        formationType = 'v-formation',
+      } = options;
+
+      const presetNames = Object.keys(PATH_PRESETS);
+      const selectedPreset = preset === 'random' 
+        ? presetNames[Math.floor(Math.random() * presetNames.length)]
+        : preset;
+
+      const presetConfig = PATH_PRESETS[selectedPreset]();
+      
+      const pathConfig = {
+        ...presetConfig,
+        tunnelRadius,
+        tunnelLength,
+        spiralDirection: Math.random() > 0.5 ? 1 : -1,
+        startPhase: Math.random() * Math.PI * 2,
+      };
+
+      const leaderPath = generateSpiralPath(pathConfig);
+      const squadPaths = generateSquadPaths(leaderPath, squadSize, {
+        formationType,
+        spacing: tunnelRadius * 0.15,
+        followDelay: 0.03,
+      });
+
+      return {
+        preset: selectedPreset,
+        config: pathConfig,
+        paths: squadPaths,
+        squadSize,
+      };
+    };
+
+    // ============================================
+    // VISUALIZATION COMPONENT
+    // ============================================
+
+    const SpiralPathingVisualizer = () => {
+      const [config, setConfig] = useState({
+        tunnelLength: 100,
+        tunnelRadius: 25,
+        spiralFrequency: 2,
+        spiralAmplitude: 0.7,
+        spiralDirection: 1,
+        convergencePoint: 0.85,
+        convergenceStrength: 0.6,
+        startPhase: 0,
+      });
+
+      const [squadConfig, setSquadConfig] = useState({
+        squadSize: 5,
+        formationType: 'v-formation',
+      });
+
+      const [viewAngle, setViewAngle] = useState({ pitch: 15, yaw: 0 });
+      const [animationProgress, setAnimationProgress] = useState(0);
+      const [isAnimating, setIsAnimating] = useState(true);
+      const [selectedPreset, setSelectedPreset] = useState('custom');
+      const [showTrails, setShowTrails] = useState(true);
+
+      const squadData = useMemo(() => {
+        const leaderPath = generateSpiralPath(config);
+        return generateSquadPaths(leaderPath, squadConfig.squadSize, squadConfig);
+      }, [config, squadConfig]);
+
+      useEffect(() => {
+        if (!isAnimating) return;
+        
+        const interval = setInterval(() => {
+          setAnimationProgress(prev => {
+            if (prev >= 1) return 0;
+            return prev + 0.006;
+          });
+        }, 16);
+
+        return () => clearInterval(interval);
+      }, [isAnimating]);
+
+      const project3D = useCallback((x, y, z) => {
+        const fov = 400;
+        const viewDistance = config.tunnelLength * 1.5;
+        
+        const pitchRad = (viewAngle.pitch * Math.PI) / 180;
+        const yawRad = (viewAngle.yaw * Math.PI) / 180;
+        
+        const x1 = x * Math.cos(yawRad) - z * Math.sin(yawRad);
+        const z1 = x * Math.sin(yawRad) + z * Math.cos(yawRad);
+        
+        const y1 = y * Math.cos(pitchRad) - z1 * Math.sin(pitchRad);
+        const z2 = y * Math.sin(pitchRad) + z1 * Math.cos(pitchRad);
+        
+        const scale = fov / (fov + z2 + viewDistance);
+        
+        return {
+          x: 300 + x1 * scale * 5,
+          y: 220 + y1 * scale * 5,
+          scale,
+          z: z2,
+        };
+      }, [config.tunnelLength, viewAngle]);
+
+      const tunnelRings = useMemo(() => {
+        const rings = [];
+        const numRings = 15;
+        
+        for (let i = 0; i <= numRings; i++) {
+          const z = (i / numRings) * config.tunnelLength;
+          const ringPoints = [];
+          
+          for (let j = 0; j <= 32; j++) {
+            const angle = (j / 32) * Math.PI * 2;
+            const x = Math.cos(angle) * config.tunnelRadius;
+            const y = Math.sin(angle) * config.tunnelRadius;
+            ringPoints.push(project3D(x, y, z));
+          }
+          
+          rings.push({ points: ringPoints, z });
+        }
+        
+        return rings;
+      }, [config.tunnelRadius, config.tunnelLength, project3D]);
+
+      const tunnelLines = useMemo(() => {
+        const lines = [];
+        const numLines = 12;
+        
+        for (let i = 0; i < numLines; i++) {
+          const angle = (i / numLines) * Math.PI * 2;
+          const x = Math.cos(angle) * config.tunnelRadius;
+          const y = Math.sin(angle) * config.tunnelRadius;
+          
+          lines.push({
+            start: project3D(x, y, 0),
+            end: project3D(x, y, config.tunnelLength),
+          });
+        }
+        
+        return lines;
+      }, [config.tunnelRadius, config.tunnelLength, project3D]);
+
+      const getShipPosition = (path, progress, delay = 0) => {
+        const adjustedProgress = Math.max(0, Math.min(1, progress - delay));
+        const index = Math.floor(adjustedProgress * (path.length - 1));
+        return path[index];
+      };
+
+      const applyPreset = (presetName) => {
+        setSelectedPreset(presetName);
+        if (presetName !== 'custom' && PATH_PRESETS[presetName]) {
+          const presetValues = PATH_PRESETS[presetName]();
+          setConfig(prev => ({
+            ...prev,
+            ...presetValues,
+            startPhase: Math.random() * Math.PI * 2,
+            spiralDirection: Math.random() > 0.5 ? 1 : -1,
+          }));
+        }
+      };
+
+      const randomizeAll = () => {
+        const presetNames = Object.keys(PATH_PRESETS);
+        const randomPreset = presetNames[Math.floor(Math.random() * presetNames.length)];
+        applyPreset(randomPreset);
+        setAnimationProgress(0);
+      };
+
+      const shipColors = ['#ff3333', '#ff5533', '#ff7733', '#ff9933', '#ffbb33', '#ffdd33', '#ffff33'];
+
+      return (
+        <div className="min-h-screen bg-gray-900 text-white p-4">
+          <div className="max-w-7xl mx-auto">
+            {/* Header */}
+            <div className="text-center mb-6">
+              <h1 className="text-3xl font-bold text-cyan-400 mb-2">
+                🚀 Spiral Path Generator
+              </h1>
+              <p className="text-gray-400">
+                Enemy squadron flight path system for tunnel shooters • Starfox-style 3D rail shooter paths
+              </p>
+            </div>
+            
+            <div className="grid grid-cols-1 xl:grid-cols-4 gap-4">
+              {/* Main Visualization */}
+              <div className="xl:col-span-3 bg-gray-800 rounded-xl p-4 shadow-2xl">
+                <div className="flex justify-between items-center mb-3">
+                  <div className="flex items-center gap-3">
+                    <span className="text-sm text-gray-400 font-medium">3D Tunnel View</span>
+                    <span className="px-2 py-0.5 bg-cyan-900 text-cyan-300 rounded text-xs">
+                      {selectedPreset !== 'custom' ? selectedPreset.replace(/([A-Z])/g, ' $1').trim() : 'Custom'}
+                    </span>
+                  </div>
+                  <div className="flex gap-2">
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={showTrails}
+                        onChange={(e) => setShowTrails(e.target.checked)}
+                        className="rounded"
+                      />
+                      <span className="text-gray-400">Trails</span>
+                    </label>
+                    <button
+                      onClick={() => setIsAnimating(!isAnimating)}
+                      className={`px-4 py-1.5 rounded font-medium text-sm transition ${
+                        isAnimating 
+                          ? 'bg-red-600 hover:bg-red-500' 
+                          : 'bg-green-600 hover:bg-green-500'
+                      }`}
+                    >
+                      {isAnimating ? '⏸ Pause' : '▶ Play'}
+                    </button>
+                    <button
+                      onClick={() => setAnimationProgress(0)}
+                      className="px-4 py-1.5 rounded text-sm bg-gray-600 hover:bg-gray-500 transition"
+                    >
+                      ↺ Reset
+                    </button>
+                    <button
+                      onClick={randomizeAll}
+                      className="px-4 py-1.5 rounded text-sm bg-purple-600 hover:bg-purple-500 font-medium transition"
+                    >
+                      🎲 Random
+                    </button>
+                  </div>
+                </div>
+                
+                <svg 
+                  viewBox="0 0 600 440" 
+                  className="w-full rounded-lg border border-gray-700"
+                  style={{ 
+                    background: 'radial-gradient(ellipse at 50% 40%, #0a1a2e 0%, #050a12 60%, #000 100%)'
+                  }}
+                >
+                  {/* Stars background */}
+                  {[...Array(50)].map((_, i) => (
+                    <circle
+                      key={`star-${i}`}
+                      cx={Math.sin(i * 123.456) * 300 + 300}
+                      cy={Math.cos(i * 789.012) * 220 + 220}
+                      r={Math.random() * 1.5 + 0.5}
+                      fill={`rgba(255,255,255,${Math.random() * 0.5 + 0.2})`}
+                    />
+                  ))}
+
+                  {/* Tunnel longitudinal lines */}
+                  {tunnelLines.map((line, i) => (
+                    <line
+                      key={`line-${i}`}
+                      x1={line.start.x}
+                      y1={line.start.y}
+                      x2={line.end.x}
+                      y2={line.end.y}
+                      stroke="rgba(0, 100, 180, 0.15)"
+                      strokeWidth={0.5}
+                    />
+                  ))}
+                  
+                  {/* Tunnel rings */}
+                  {tunnelRings.map((ring, i) => (
+                    <path
+                      key={`ring-${i}`}
+                      d={ring.points.map((p, j) => 
+                        `${j === 0 ? 'M' : 'L'} ${p.x} ${p.y}`
+                      ).join(' ') + ' Z'}
+                      fill="none"
+                      stroke={`rgba(0, 180, 255, ${0.08 + (i / tunnelRings.length) * 0.15})`}
+                      strokeWidth={0.5 + (i / tunnelRings.length) * 1.5}
+                    />
+                  ))}
+                  
+                  {/* Center targeting reticle */}
+                  <g opacity={0.3}>
+                    <circle cx={300} cy={220} r={30} fill="none" stroke="#00ff88" strokeWidth={1} strokeDasharray="4,4"/>
+                    <line x1={270} y1={220} x2={290} y2={220} stroke="#00ff88" strokeWidth={1}/>
+                    <line x1={310} y1={220} x2={330} y2={220} stroke="#00ff88" strokeWidth={1}/>
+                    <line x1={300} y1={190} x2={300} y2={210} stroke="#00ff88" strokeWidth={1}/>
+                    <line x1={300} y1={230} x2={300} y2={250} stroke="#00ff88" strokeWidth={1}/>
+                  </g>
+                  
+                  {/* Flight paths (trails) */}
+                  {showTrails && squadData.map((path, pathIndex) => {
+                    const projected = path.map(p => project3D(p.x, p.y, p.z));
+                    const delay = pathIndex * 0.03;
+                    const currentIdx = Math.floor(Math.max(0, animationProgress - delay) * (path.length - 1));
+                    
+                    return (
+                      <g key={`path-${pathIndex}`}>
+                        {/* Full path (dim) */}
+                        <path
+                          d={projected.map((p, i) => 
+                            `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`
+                          ).join(' ')}
+                          fill="none"
+                          stroke={shipColors[pathIndex % shipColors.length]}
+                          strokeWidth={pathIndex === 0 ? 1.5 : 0.8}
+                          strokeOpacity={0.15}
+                        />
+                        {/* Traveled path (bright) */}
+                        <path
+                          d={projected.slice(0, currentIdx + 1).map((p, i) => 
+                            `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`
+                          ).join(' ')}
+                          fill="none"
+                          stroke={shipColors[pathIndex % shipColors.length]}
+                          strokeWidth={pathIndex === 0 ? 2 : 1.2}
+                          strokeOpacity={0.6}
+                        />
+                      </g>
+                    );
+                  })}
+                  
+                  {/* Ships */}
+                  {squadData.map((path, pathIndex) => {
+                    const delay = pathIndex * 0.03;
+                    const pos = getShipPosition(path, animationProgress, delay);
+                    if (!pos) return null;
+                    const projected = project3D(pos.x, pos.y, pos.z);
+                    const size = 5 + projected.scale * 10;
+                    const color = shipColors[pathIndex % shipColors.length];
+                    
+                    // Get direction for rotation
+                    const nextIdx = Math.min(
+                      Math.floor(Math.max(0, animationProgress - delay) * (path.length - 1)) + 1,
+                      path.length - 1
+                    );
+                    const nextPos = path[nextIdx];
+                    const nextProj = project3D(nextPos.x, nextPos.y, nextPos.z);
+                    const angle = Math.atan2(nextProj.y - projected.y, nextProj.x - projected.x) * 180 / Math.PI + 90;
+                    
+                    return (
+                      <g key={`ship-${pathIndex}`} transform={`translate(${projected.x}, ${projected.y})`}>
+                        {/* Engine glow */}
+                        <ellipse
+                          cx={0}
+                          cy={size * 0.3}
+                          rx={size * 0.4}
+                          ry={size * 0.8}
+                          fill={color}
+                          opacity={0.4}
+                          filter="url(#glow)"
+                        />
+                        {/* Ship body */}
+                        <g transform={`rotate(${angle})`}>
+                          <polygon
+                            points={`
+                              0,${-size}
+                              ${-size * 0.6},${size * 0.6}
+                              0,${size * 0.3}
+                              ${size * 0.6},${size * 0.6}
+                            `}
+                            fill={color}
+                            stroke="white"
+                            strokeWidth={0.5}
+                          />
+                          {/* Cockpit */}
+                          <ellipse
+                            cx={0}
+                            cy={-size * 0.2}
+                            rx={size * 0.2}
+                            ry={size * 0.3}
+                            fill="rgba(255,255,255,0.3)"
+                          />
+                        </g>
+                      </g>
+                    );
+                  })}
+                  
+                  {/* Player ship */}
+                  <g transform="translate(300, 400)">
+                    <polygon
+                      points="0,-20 -15,15 0,8 15,15"
+                      fill="#00dd66"
+                      stroke="#00ff88"
+                      strokeWidth={2}
+                    />
+                    <ellipse cx={0} cy={-5} rx={4} ry={8} fill="rgba(255,255,255,0.4)"/>
+                    <text y={35} textAnchor="middle" fill="#00ff88" fontSize={11} fontWeight="bold">
+                      PLAYER
+                    </text>
+                  </g>
+                  
+                  {/* Progress bar */}
+                  <g transform="translate(50, 420)">
+                    <rect x={0} y={0} width={500} height={6} rx={3} fill="rgba(255,255,255,0.1)"/>
+                    <rect x={0} y={0} width={500 * animationProgress} height={6} rx={3} fill="#06b6d4"/>
+                    <text x={510} y={6} fill="#06b6d4" fontSize={10}>
+                      {(animationProgress * 100).toFixed(0)}%
+                    </text>
+                  </g>
+                  
+                  {/* Glow filter */}
+                  <defs>
+                    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+                      <feGaussianBlur stdDeviation="3" result="coloredBlur"/>
+                      <feMerge>
+                        <feMergeNode in="coloredBlur"/>
+                        <feMergeNode in="SourceGraphic"/>
+                      </feMerge>
+                    </filter>
+                  </defs>
+                </svg>
+                
+                {/* View controls */}
+                <div className="mt-4 flex flex-wrap gap-6 text-sm">
+                  <label className="flex items-center gap-3">
+                    <span className="text-gray-400 w-12">Pitch:</span>
+                    <input
+                      type="range"
+                      min="-60"
+                      max="60"
+                      value={viewAngle.pitch}
+                      onChange={(e) => setViewAngle(v => ({ ...v, pitch: +e.target.value }))}
+                      className="w-32"
+                    />
+                    <span className="w-10 text-cyan-400 text-right">{viewAngle.pitch}°</span>
+                  </label>
+                  <label className="flex items-center gap-3">
+                    <span className="text-gray-400 w-12">Yaw:</span>
+                    <input
+                      type="range"
+                      min="-60"
+                      max="60"
+                      value={viewAngle.yaw}
+                      onChange={(e) => setViewAngle(v => ({ ...v, yaw: +e.target.value }))}
+                      className="w-32"
+                    />
+                    <span className="w-10 text-cyan-400 text-right">{viewAngle.yaw}°</span>
+                  </label>
+                  <button
+                    onClick={() => setViewAngle({ pitch: 15, yaw: 0 })}
+                    className="px-3 py-1 bg-gray-700 hover:bg-gray-600 rounded text-xs"
+                  >
+                    Reset View
+                  </button>
+                </div>
+              </div>
+              
+              {/* Controls Panel */}
+              <div className="space-y-4">
+                {/* Presets */}
+                <div className="bg-gray-800 rounded-xl p-4 shadow-lg">
+                  <h3 className="font-semibold mb-3 text-cyan-400 flex items-center gap-2">
+                    <span>⚡</span> Path Presets
+                  </h3>
+                  <div className="grid grid-cols-2 gap-2">
+                    {Object.keys(PATH_PRESETS).map(preset => (
+                      <button
+                        key={preset}
+                        onClick={() => { applyPreset(preset); setAnimationProgress(0); }}
+                        className={`px-2 py-2 rounded text-xs font-medium transition ${
+                          selectedPreset === preset 
+                            ? 'bg-cyan-600 text-white shadow-lg shadow-cyan-600/30' 
+                            : 'bg-gray-700 hover:bg-gray-600 text-gray-300'
+                        }`}
+                      >
+                        {preset.replace(/([A-Z])/g, ' $1').trim()}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                
+                {/* Spiral Settings */}
+                <div className="bg-gray-800 rounded-xl p-4 shadow-lg">
+                  <h3 className="font-semibold mb-3 text-cyan-400 flex items-center gap-2">
+                    <span>🌀</span> Spiral Settings
+                  </h3>
+                  <div className="space-y-4 text-sm">
+                    <label className="block">
+                      <div className="flex justify-between text-gray-400 mb-1">
+                        <span>Frequency</span>
+                        <span className="text-cyan-400">{config.spiralFrequency} rotations</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.5"
+                        max="6"
+                        step="0.5"
+                        value={config.spiralFrequency}
+                        onChange={(e) => {
+                          setConfig(c => ({ ...c, spiralFrequency: +e.target.value }));
+                          setSelectedPreset('custom');
+                        }}
+                        className="w-full"
+                      />
+                    </label>
+                    
+                    <label className="block">
+                      <div className="flex justify-between text-gray-400 mb-1">
+                        <span>Amplitude</span>
+                        <span className="text-cyan-400">{(config.spiralAmplitude * 100).toFixed(0)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.1"
+                        max="1"
+                        step="0.05"
+                        value={config.spiralAmplitude}
+                        onChange={(e) => {
+                          setConfig(c => ({ ...c, spiralAmplitude: +e.target.value }));
+                          setSelectedPreset('custom');
+                        }}
+                        className="w-full"
+                      />
+                    </label>
+                    
+                    <label className="block">
+                      <div className="flex justify-between text-gray-400 mb-1">
+                        <span>Convergence Strength</span>
+                        <span className="text-cyan-400">{(config.convergenceStrength * 100).toFixed(0)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        value={config.convergenceStrength}
+                        onChange={(e) => {
+                          setConfig(c => ({ ...c, convergenceStrength: +e.target.value }));
+                          setSelectedPreset('custom');
+                        }}
+                        className="w-full"
+                      />
+                    </label>
+                    
+                    <label className="block">
+                      <div className="flex justify-between text-gray-400 mb-1">
+                        <span>Convergence Point</span>
+                        <span className="text-cyan-400">{(config.convergencePoint * 100).toFixed(0)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.1"
+                        max="0.95"
+                        step="0.05"
+                        value={config.convergencePoint}
+                        onChange={(e) => {
+                          setConfig(c => ({ ...c, convergencePoint: +e.target.value }));
+                          setSelectedPreset('custom');
+                        }}
+                        className="w-full"
+                      />
+                    </label>
+                    
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => { setConfig(c => ({ ...c, spiralDirection: 1 })); setSelectedPreset('custom'); }}
+                        className={`flex-1 py-2 rounded font-medium transition ${
+                          config.spiralDirection === 1 ? 'bg-cyan-600 shadow-lg shadow-cyan-600/30' : 'bg-gray-700'
+                        }`}
+                      >
+                        ↻ Clockwise
+                      </button>
+                      <button
+                        onClick={() => { setConfig(c => ({ ...c, spiralDirection: -1 })); setSelectedPreset('custom'); }}
+                        className={`flex-1 py-2 rounded font-medium transition ${
+                          config.spiralDirection === -1 ? 'bg-cyan-600 shadow-lg shadow-cyan-600/30' : 'bg-gray-700'
+                        }`}
+                      >
+                        ↺ Counter
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                
+                {/* Squad Settings */}
+                <div className="bg-gray-800 rounded-xl p-4 shadow-lg">
+                  <h3 className="font-semibold mb-3 text-cyan-400 flex items-center gap-2">
+                    <span>👾</span> Squad Settings
+                  </h3>
+                  <div className="space-y-4 text-sm">
+                    <label className="block">
+                      <div className="flex justify-between text-gray-400 mb-1">
+                        <span>Squad Size</span>
+                        <span className="text-cyan-400">{squadConfig.squadSize} ships</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="1"
+                        max="7"
+                        value={squadConfig.squadSize}
+                        onChange={(e) => setSquadConfig(c => ({ ...c, squadSize: +e.target.value }))}
+                        className="w-full"
+                      />
+                    </label>
+                    
+                    <div>
+                      <span className="text-gray-400 block mb-2">Formation</span>
+                      <div className="grid grid-cols-2 gap-2">
+                        {['v-formation', 'line', 'spread', 'stagger'].map(f => (
+                          <button
+                            key={f}
+                            onClick={() => setSquadConfig(c => ({ ...c, formationType: f }))}
+                            className={`py-2 rounded text-xs font-medium transition ${
+                              squadConfig.formationType === f 
+                                ? 'bg-cyan-600 shadow-lg shadow-cyan-600/30' 
+                                : 'bg-gray-700 hover:bg-gray-600'
+                            }`}
+                          >
+                            {f.charAt(0).toUpperCase() + f.slice(1)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Tunnel Settings */}
+                <div className="bg-gray-800 rounded-xl p-4 shadow-lg">
+                  <h3 className="font-semibold mb-3 text-cyan-400 flex items-center gap-2">
+                    <span>🔲</span> Tunnel
+                  </h3>
+                  <div className="space-y-4 text-sm">
+                    <label className="block">
+                      <div className="flex justify-between text-gray-400 mb-1">
+                        <span>Radius</span>
+                        <span className="text-cyan-400">{config.tunnelRadius}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="15"
+                        max="40"
+                        value={config.tunnelRadius}
+                        onChange={(e) => setConfig(c => ({ ...c, tunnelRadius: +e.target.value }))}
+                        className="w-full"
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+            
+            {/* Code Export */}
+            <div className="mt-6 bg-gray-800 rounded-xl p-4 shadow-lg">
+              <h3 className="font-semibold mb-3 text-cyan-400 flex items-center gap-2">
+                <span>📋</span> Export Code
+              </h3>
+              <pre className="bg-black p-4 rounded-lg text-xs overflow-x-auto text-green-400 font-mono">
+{`// Import the path generator
+import { spawnEnemySquad, generateSpiralPath, PATH_PRESETS } from './spiral-pathing';
+
+// Quick spawn with preset
+const squad = spawnEnemySquad({
+  preset: '${selectedPreset}',
+  squadSize: ${squadConfig.squadSize},
+  formationType: '${squadConfig.formationType}',
+  tunnelRadius: ${config.tunnelRadius},
+  tunnelLength: ${config.tunnelLength},
+});
+
+// Or use current custom config
+const customPath = generateSpiralPath({
+  spiralFrequency: ${config.spiralFrequency},
+  spiralAmplitude: ${config.spiralAmplitude.toFixed(2)},
+  convergencePoint: ${config.convergencePoint.toFixed(2)},
+  convergenceStrength: ${config.convergenceStrength.toFixed(2)},
+  spiralDirection: ${config.spiralDirection},
+  tunnelRadius: ${config.tunnelRadius},
+  tunnelLength: ${config.tunnelLength},
+});
+
+// In game loop - get position at time t (0-1)
+const pointIndex = Math.floor(t * squad.paths[shipIndex].length);
+const { x, y, z } = squad.paths[shipIndex][pointIndex];
+enemy.position.set(x, y, z);`}
+              </pre>
+            </div>
+
+            {/* Footer */}
+            <div className="mt-6 text-center text-gray-500 text-sm">
+              <p>Spiral Path Generator • Enemy flight path system for 3D tunnel shooters</p>
+            </div>
+          </div>
+        </div>
+      );
+    };
+
+    // Render
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<SpiralPathingVisualizer />);
+  </script>
+</body>
+</html>
